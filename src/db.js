@@ -5,6 +5,11 @@ const Database = require('better-sqlite3');
 const dataDir = path.join(__dirname, '..', 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 
+const uploadsDir = path.resolve(
+  process.env.UPLOAD_DIR || path.join(dataDir, 'uploads')
+);
+fs.mkdirSync(uploadsDir, { recursive: true });
+
 const dbPath = process.env.DB_PATH || path.join(dataDir, 'app.db');
 const db = new Database(dbPath);
 
@@ -47,4 +52,4 @@ function runMigrations() {
   }
 }
 
-module.exports = { db, runMigrations };
+module.exports = { db, uploadsDir, runMigrations };
