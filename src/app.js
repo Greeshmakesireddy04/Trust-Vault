@@ -1,14 +1,23 @@
+const path = require('node:path');
 const express = require('express');
 const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
 const authRoutes = require('./routes/auth');
 const documentRoutes = require('./routes/documents');
+const auditRoutes = require('./routes/audit');
 
 function createApp() {
   const app = express();
 
-  app.use(helmet());
+  const isProd = process.env.NODE_ENV === 'production';
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: isProd ? undefined : { upgradeInsecureRequests: null },
+      },
+    })
+  );
   app.use(express.json());
   app.use(cookieParser());
 
@@ -18,6 +27,13 @@ function createApp() {
 
   app.use('/api/auth', authRoutes);
   app.use('/api/documents', documentRoutes);
+  app.use('/api/audit', auditRoutes);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
+  app.use(express.static(path.join(__dirname, '..', 'public')));
 
   app.use((err, _req, res, _next) => {
     if (err instanceof multer.MulterError) {

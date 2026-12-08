@@ -7,6 +7,7 @@ function getStmt() {
       SELECT
         d.id,
         d.owner_id,
+        owner.email AS owner_email,
         d.original_name,
         d.storage_key,
         d.mime_type,
@@ -14,6 +15,7 @@ function getStmt() {
         d.created_at,
         s.permission AS share_permission
       FROM documents d
+      JOIN users owner ON owner.id = d.owner_id
       LEFT JOIN shares s
         ON s.document_id = d.id AND s.user_id = ?
       WHERE d.id = ?
@@ -22,12 +24,12 @@ function getStmt() {
   return findDocWithShareStmt;
 }
 
-function parseDocId(docId) {
-  if (typeof docId === 'number') {
-    return Number.isInteger(docId) && docId > 0 ? docId : null;
+function parsePositiveInt(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
   }
-  if (typeof docId === 'string' && /^\d+$/.test(docId.trim())) {
-    const parsed = Number(docId.trim());
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   }
   return null;
@@ -52,7 +54,7 @@ function getDocumentAccess(user, docId) {
     return denied;
   }
 
-  const parsedDocId = parseDocId(docId);
+  const parsedDocId = parsePositiveInt(docId);
   if (!parsedDocId) {
     return denied;
   }
@@ -83,6 +85,7 @@ function getDocumentAccess(user, docId) {
     document: {
       id: row.id,
       owner_id: row.owner_id,
+      owner_email: row.owner_email,
       original_name: row.original_name,
       storage_key: row.storage_key,
       mime_type: row.mime_type,
@@ -92,4 +95,4 @@ function getDocumentAccess(user, docId) {
   };
 }
 
-module.exports = { getDocumentAccess };
+module.exports = { getDocumentAccess, parsePositiveInt };

@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Trust-Vault — Private Document Sharing</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Sign In / Sign Up View -->
+    <main id="auth-view" class="auth-shell">
+      <section class="auth-card">
+        <div class="brand">
+          <div class="brand-badge">TV</div>
+          <div>
+            <h1>Trust-Vault</h1>
+            <p class="subtitle">Private document vault with live server-side access checks</p>
+          </div>
+        </div>
+
+        <div class="auth-tabs" role="tablist">
+          <button type="button" id="tab-signin" class="auth-tab active" role="tab" aria-selected="true">
+            Sign In
+          </button>
+          <button type="button" id="tab-signup" class="auth-tab" role="tab" aria-selected="false">
+            Sign Up
+          </button>
+        </div>
+
+        <form id="auth-form" class="stack">
+          <label class="field">
+            <span>Email</span>
+            <input id="auth-email" type="email" autocomplete="email" placeholder="alice@example.com" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input
+              id="auth-password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Minimum 8 characters"
+              minlength="8"
+              required
+            />
+          </label>
+          <p id="auth-error" class="form-error hidden" role="alert"></p>
+          <button type="submit" id="auth-submit" class="btn btn-primary btn-full">
+            Sign In
+          </button>
+        </form>
+
+        <p class="auth-hint">
+          Protected with HttpOnly cookies, salted scrypt hashing, and per-request SQLite authorization.
+        </p>
+      </section>
+    </main>
+
+    <!-- Authenticated App Shell -->
+    <div id="app-view" class="app-shell hidden">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand-badge small">TV</div>
+          <span class="topbar-title">Trust-Vault</span>
+          <nav class="nav-tabs" aria-label="Primary">
+            <button type="button" class="nav-tab active" data-tab="my-docs">My Documents</button>
+            <button type="button" class="nav-tab" data-tab="shared-docs">Shared With Me</button>
+            <button type="button" class="nav-tab" data-tab="audit">Audit Trail</button>
+          </nav>
+        </div>
+        <div class="topbar-right">
+          <span id="user-email" class="user-pill"></span>
+          <span id="user-role" class="badge badge-neutral"></span>
+          <button type="button" id="logout-btn" class="btn btn-ghost">Sign Out</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- My Documents -->
+        <section id="panel-my-docs" class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>My Documents</h2>
+              <p class="muted">Files you uploaded privately. Share with view or download access, or revoke anytime.</p>
+            </div>
+            <button type="button" id="refresh-my-docs" class="btn btn-secondary">Refresh</button>
+          </div>
+
+          <form id="upload-form" class="upload-bar">
+            <input id="upload-file" type="file" name="file" required />
+            <button type="submit" id="upload-btn" class="btn btn-primary">Upload Document</button>
+          </form>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Type</th>
+                  <th>Size</th>
+                  <th>Uploaded (UTC)</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="my-docs-body"></tbody>
+            </table>
+            <p id="my-docs-empty" class="empty-state hidden">
+              No documents uploaded yet. Choose a file above to upload it privately.
+            </p>
+          </div>
+        </section>
+
+        <!-- Shared With Me -->
+        <section id="panel-shared-docs" class="panel hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Shared With Me</h2>
+              <p class="muted">
+                Documents shared with you by others. Download appears only when granted—the server enforces every request.
+              </p>
+            </div>
+            <button type="button" id="refresh-shared-docs" class="btn btn-secondary">Refresh</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Owner</th>
+                  <th>Permission</th>
+                  <th>Size</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="shared-docs-body"></tbody>
+            </table>
+            <p id="shared-docs-empty" class="empty-state hidden">
+              No documents have been shared with you yet.
+            </p>
+          </div>
+        </section>
+
+        <!-- Audit Trail -->
+        <section id="panel-audit" class="panel hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Audit Trail</h2>
+              <p class="muted">Live security log of uploads, views, downloads, shares, revocations, and denied requests.</p>
+            </div>
+            <button type="button" id="refresh-audit" class="btn btn-secondary">Refresh</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time (UTC)</th>
+                  <th>Action</th>
+                  <th>Actor</th>
+                  <th>Document</th>
+                  <th>Target</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="audit-body"></tbody>
+            </table>
+            <p id="audit-empty" class="empty-state hidden">No audit events recorded yet.</p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Share / Revoke Modal -->
+    <div id="share-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h3 id="share-modal-title">Manage Access</h3>
+            <p id="share-doc-name" class="muted"></p>
+          </div>
+          <button type="button" id="close-share-modal" class="btn btn-ghost" aria-label="Close">✕</button>
+        </div>
+
+        <form id="share-form" class="share-form">
+          <input id="share-email" type="email" placeholder="Recipient email (e.g. bob@example.com)" required />
+          <select id="share-permission" aria-label="Permission">
+            <option value="view">View only</option>
+            <option value="download">View &amp; Download</option>
+          </select>
+          <button type="submit" class="btn btn-primary">Grant / Update</button>
+        </form>
+
+        <div class="shares-section">
+          <h4>Current Shares</h4>
+          <div id="shares-list" class="shares-list"></div>
+          <p id="shares-empty" class="empty-state hidden">Not shared with anyone yet.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Document Preview Modal -->
+    <div id="preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preview-modal-title">
+      <div class="modal-card modal-wide">
+        <div class="modal-header">
+          <div class="preview-title-row">
+            <h3 id="preview-modal-title">Preview</h3>
+            <span id="preview-permission" class="badge badge-neutral"></span>
+          </div>
+          <div class="preview-actions">
+            <a id="preview-new-tab" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">
+              Open in New Tab
+            </a>
+            <button type="button" id="close-preview-modal" class="btn btn-ghost" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <iframe id="preview-frame" class="preview-frame" title="Document preview"></iframe>
+      </div>
+    </div>
+  </body>
+</html>

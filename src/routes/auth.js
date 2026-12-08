@@ -10,6 +10,7 @@ const {
   getSessionCookieOptions,
 } = require('../auth');
 const { requireAuth } = require('../middleware/requireAuth');
+const { recordAuditEvent } = require('../audit');
 
 const router = express.Router();
 
@@ -29,6 +30,12 @@ function getStatements() {
       deleteSessionByHash: db.prepare(
         'DELETE FROM sessions WHERE token_hash = ?'
       ),
+      findSessionUserByHash: db.prepare(`
+        SELECT u.id, u.email
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ?
+      `),
     };
   }
   return stmts;
@@ -75,6 +82,11 @@ router.post('/signup', async (req, res) => {
       role: 'user',
     };
     createSessionForUser(res, user.id);
+    recordAuditEvent({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'auth.signup',
+    });
     return res.status(201).json({ user });
   } catch (err) {
     if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') {
@@ -95,15 +107,31 @@ router.post('/login', async (req, res) => {
 
   const userRecord = getStatements().findUserByEmail.get(email);
   if (!userRecord) {
+    recordAuditEvent({
+      actorEmail: email,
+      action: 'auth.login_failed',
+      details: 'unknown email',
+    });
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
   const valid = await verifyPassword(password, userRecord.password_hash);
   if (!valid) {
+    recordAuditEvent({
+      actorUserId: userRecord.id,
+      actorEmail: userRecord.email,
+      action: 'auth.login_failed',
+      details: 'invalid password',
+    });
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
   createSessionForUser(res, userRecord.id);
+  recordAuditEvent({
+    actorUserId: userRecord.id,
+    actorEmail: userRecord.email,
+    action: 'auth.login',
+  });
   return res.status(200).json({
     user: {
       id: userRecord.id,
@@ -116,7 +144,16 @@ router.post('/login', async (req, res) => {
 router.post('/logout', (req, res) => {
   const rawToken = req.cookies && req.cookies[SESSION_COOKIE_NAME];
   if (typeof rawToken === 'string' && rawToken.length > 0) {
-    getStatements().deleteSessionByHash.run(hashSessionToken(rawToken));
+    const tokenHash = hashSessionToken(rawToken);
+    const sessionUser = getStatements().findSessionUserByHash.get(tokenHash);
+    getStatements().deleteSessionByHash.run(tokenHash);
+    if (sessionUser) {
+      recordAuditEvent({
+        actorUserId: sessionUser.id,
+        actorEmail: sessionUser.email,
+        action: 'auth.logout',
+      });
+    }
   }
 
   const { maxAge: _ignored, ...clearOptions } = getSessionCookieOptions();
