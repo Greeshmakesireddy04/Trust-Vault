@@ -148,9 +148,13 @@
           <div class="panel-header">
             <div>
               <h2>Audit Trail</h2>
-              <p class="muted">Live security log of uploads, views, downloads, shares, revocations, and denied requests.</p>
+              <p class="muted">Live tamper-evident log of uploads, views, downloads, shares, revocations, and denied requests.</p>
             </div>
-            <button type="button" id="refresh-audit" class="btn btn-secondary">Refresh</button>
+            <div class="preview-actions">
+              <span id="audit-verify-badge" class="badge badge-neutral hidden"></span>
+              <button type="button" id="verify-audit" class="btn btn-secondary">Verify Chain</button>
+              <button type="button" id="refresh-audit" class="btn btn-secondary">Refresh</button>
+            </div>
           </div>
 
           <div class="table-wrap">

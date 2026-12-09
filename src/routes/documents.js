@@ -223,7 +223,8 @@ function resolveOwnerOrAdminAccess(req, res, actionName) {
   return doc;
 }
 
-async function serveDocumentFile(res, doc, { dispositionType, csp }) {
+async function serveDocumentFile(req, res, access, { dispositionType, csp, auditAction }) {
+  const doc = access.document;
   const filePath = resolveSafeStoragePath(doc.storage_key);
   if (!filePath) {
     return res.status(404).json({ error: 'Stored file not found.' });
@@ -238,6 +239,16 @@ async function serveDocumentFile(res, doc, { dispositionType, csp }) {
     }
     throw err;
   }
+
+  recordAuditEvent({
+    actorUserId: req.user.id,
+    actorEmail: req.user.email,
+    action: auditAction,
+    documentId: doc.id,
+    documentName: doc.original_name,
+    documentOwnerId: doc.owner_id,
+    details: `permission=${access.permission}`,
+  });
 
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -332,35 +343,19 @@ router.get('/:id', (req, res) => {
 router.get('/:id/view', async (req, res) => {
   const access = resolveAuthorizedAccess(req, res);
   if (!access) return;
-  recordAuditEvent({
-    actorUserId: req.user.id,
-    actorEmail: req.user.email,
-    action: 'document.view',
-    documentId: access.document.id,
-    documentName: access.document.original_name,
-    documentOwnerId: access.document.owner_id,
-    details: `permission=${access.permission}`,
-  });
-  return serveDocumentFile(res, access.document, {
+  return serveDocumentFile(req, res, access, {
     dispositionType: 'inline',
     csp: VIEW_CSP,
+    auditAction: 'document.view',
   });
 });
 
 router.get('/:id/download', async (req, res) => {
   const access = resolveAuthorizedAccess(req, res, { requireDownload: true });
   if (!access) return;
-  recordAuditEvent({
-    actorUserId: req.user.id,
-    actorEmail: req.user.email,
-    action: 'document.download',
-    documentId: access.document.id,
-    documentName: access.document.original_name,
-    documentOwnerId: access.document.owner_id,
-    details: `permission=${access.permission}`,
-  });
-  return serveDocumentFile(res, access.document, {
+  return serveDocumentFile(req, res, access, {
     dispositionType: 'attachment',
+    auditAction: 'document.download',
   });
 });
 

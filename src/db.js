@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
+const { GENESIS_HASH, computeAuditEntryHash } = require('./auditHash');
 
 const dataDir = path.join(__dirname, '..', 'data');
 fs.mkdirSync(dataDir, { recursive: true });
@@ -15,6 +16,33 @@ const db = new Database(dbPath);
 
 db.pragma('foreign_keys = ON');
 db.pragma('journal_mode = WAL');
+
+function backfillAuditHashes() {
+  const rows = db
+    .prepare(
+      `SELECT id, actor_user_id, actor_email, action, document_id, document_name,
+              document_owner_id, target_user_id, target_email, details, created_at,
+              prev_hash, entry_hash
+       FROM audit_logs
+       ORDER BY id ASC`
+    )
+    .all();
+
+  if (rows.length === 0) return;
+
+  const updateStmt = db.prepare(
+    'UPDATE audit_logs SET prev_hash = ?, entry_hash = ? WHERE id = ?'
+  );
+
+  let prevHash = GENESIS_HASH;
+  for (const row of rows) {
+    const entryHash = computeAuditEntryHash({ ...row, prev_hash: prevHash });
+    if (row.prev_hash !== prevHash || row.entry_hash !== entryHash) {
+      updateStmt.run(prevHash, entryHash, row.id);
+    }
+    prevHash = entryHash;
+  }
+}
 
 /**
  * Apply any pending SQL migration files in migrations/ inside a transaction.
@@ -44,6 +72,9 @@ function runMigrations() {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
     const apply = db.transaction(() => {
       db.exec(sql);
+      if (file === '004_tamper_evident_audit.sql') {
+        backfillAuditHashes();
+      }
       markApplied.run(file);
     });
 

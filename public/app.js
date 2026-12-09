@@ -32,6 +32,8 @@ const els = {
   refreshMyDocs: document.getElementById('refresh-my-docs'),
   refreshSharedDocs: document.getElementById('refresh-shared-docs'),
   refreshAudit: document.getElementById('refresh-audit'),
+  verifyAudit: document.getElementById('verify-audit'),
+  auditVerifyBadge: document.getElementById('audit-verify-badge'),
   myDocsBody: document.getElementById('my-docs-body'),
   myDocsEmpty: document.getElementById('my-docs-empty'),
   sharedDocsBody: document.getElementById('shared-docs-body'),
@@ -297,6 +299,24 @@ async function loadAuditLogs() {
   }
 }
 
+async function verifyAuditTrail() {
+  try {
+    const result = await apiJson('/api/audit/verify');
+    els.auditVerifyBadge.classList.remove('hidden', 'badge-download', 'badge-danger', 'badge-neutral');
+    if (result.valid) {
+      els.auditVerifyBadge.classList.add('badge-download');
+      els.auditVerifyBadge.textContent = `Chain valid (${result.checkedCount} entries)`;
+      showToast(`Audit chain verified (${result.checkedCount} entries).`, 'success');
+    } else {
+      els.auditVerifyBadge.classList.add('badge-danger');
+      els.auditVerifyBadge.textContent = `Tampered at #${result.brokenAtId}`;
+      showToast(`Audit chain broken at #${result.brokenAtId}: ${result.reason}`, 'error');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
 async function viewDocument(doc) {
   try {
     // Re-check live metadata first so immediate revocations show a clear 403 alert.
@@ -463,6 +483,7 @@ for (const btn of els.navTabs) {
 els.refreshMyDocs.addEventListener('click', loadDocuments);
 els.refreshSharedDocs.addEventListener('click', loadDocuments);
 els.refreshAudit.addEventListener('click', loadAuditLogs);
+els.verifyAudit.addEventListener('click', verifyAuditTrail);
 
 els.uploadForm.addEventListener('submit', async (e) => {
   e.preventDefault();
