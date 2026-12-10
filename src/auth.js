@@ -54,11 +54,19 @@ function hashSessionToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-function getSessionCookieOptions() {
+function getSessionCookieOptions(req) {
+  const forceSecure = process.env.COOKIE_SECURE;
+  const secure =
+    forceSecure === 'true'
+      ? true
+      : forceSecure === 'false'
+        ? false
+        : process.env.NODE_ENV === 'production' && (!req || Boolean(req.secure));
+
   return {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    secure,
     path: '/',
     maxAge: SESSION_TTL_MS,
   };

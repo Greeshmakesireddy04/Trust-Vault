@@ -50,11 +50,11 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function createSessionForUser(res, userId) {
+function createSessionForUser(req, res, userId) {
   const { token, tokenHash } = generateSessionToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
   getStatements().insertSession.run(userId, tokenHash, expiresAt);
-  res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions());
+  res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
 }
 
 router.post('/signup', async (req, res) => {
@@ -81,7 +81,7 @@ router.post('/signup', async (req, res) => {
       email,
       role: 'user',
     };
-    createSessionForUser(res, user.id);
+    createSessionForUser(req, res, user.id);
     recordAuditEvent({
       actorUserId: user.id,
       actorEmail: user.email,
@@ -126,7 +126,7 @@ router.post('/login', async (req, res) => {
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
-  createSessionForUser(res, userRecord.id);
+  createSessionForUser(req, res, userRecord.id);
   recordAuditEvent({
     actorUserId: userRecord.id,
     actorEmail: userRecord.email,
@@ -156,7 +156,7 @@ router.post('/logout', (req, res) => {
     }
   }
 
-  const { maxAge: _ignored, ...clearOptions } = getSessionCookieOptions();
+  const { maxAge: _ignored, ...clearOptions } = getSessionCookieOptions(req);
   res.clearCookie(SESSION_COOKIE_NAME, clearOptions);
   return res.status(200).json({ ok: true });
 });

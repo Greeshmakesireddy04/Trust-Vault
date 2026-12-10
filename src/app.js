@@ -11,12 +11,16 @@ function createApp() {
   const app = express();
 
   const isProd = process.env.NODE_ENV === 'production';
+  if (isProd) {
+    // Trust X-Forwarded-Proto / IP headers from Render, Railway, or Fly.io TLS proxies.
+    app.set('trust proxy', 1);
+  }
   app.use(
-    helmet({
-      contentSecurityPolicy: {
-        directives: isProd ? undefined : { upgradeInsecureRequests: null },
-      },
-    })
+    helmet(
+      isProd
+        ? {}
+        : { contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } }
+    )
   );
   app.use(express.json());
   app.use(cookieParser());

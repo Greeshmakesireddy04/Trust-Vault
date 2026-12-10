@@ -3,7 +3,9 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const { GENESIS_HASH, computeAuditEntryHash } = require('./auditHash');
 
-const dataDir = path.join(__dirname, '..', 'data');
+const dataDir = path.resolve(
+  process.env.DATA_DIR || path.join(__dirname, '..', 'data')
+);
 fs.mkdirSync(dataDir, { recursive: true });
 
 const uploadsDir = path.resolve(
