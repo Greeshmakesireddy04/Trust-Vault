@@ -31,23 +31,46 @@
         </div>
 
         <form id="auth-form" class="stack">
+          <!--
+            From Uiverse.io by ozgeozkaraa01 - https://uiverse.io/ozgeozkaraa01/sharp-rattlesnake-74
+            MIT License, Copyright (c) ozgeozkaraa01 (Özgenur Özkara)
+          -->
           <label class="field">
             <span>Email</span>
-            <input id="auth-email" type="email" autocomplete="email" placeholder="alice@example.com" required />
-          </label>
-          <label class="field">
-            <span>Password</span>
-            <!--
-              From Uiverse.io by ozgeozkaraa01 - https://uiverse.io/ozgeozkaraa01/sharp-rattlesnake-74
-              MIT License, Copyright (c) ozgeozkaraa01 (Özgenur Özkara)
-            -->
-            <div class="uiverse-pwd-group">
+            <div class="uiverse-auth-group">
               <svg
                 stroke="currentColor"
                 stroke-width="1.5"
                 viewBox="0 0 24 24"
                 xmlns="http://www.w3.org/2000/svg"
-                class="uiverse-pwd-icon"
+                class="uiverse-auth-icon"
+                aria-hidden="true"
+              >
+                <path
+                  d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                ></path>
+              </svg>
+              <input
+                id="auth-email"
+                class="uiverse-auth-input"
+                type="email"
+                autocomplete="email"
+                placeholder="alice@example.com"
+                required
+              />
+            </div>
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <div class="uiverse-auth-group">
+              <svg
+                stroke="currentColor"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                xmlns="http://www.w3.org/2000/svg"
+                class="uiverse-auth-icon"
                 aria-hidden="true"
               >
                 <path
@@ -58,7 +81,7 @@
               </svg>
               <input
                 id="auth-password"
-                class="uiverse-pwd-input"
+                class="uiverse-auth-input"
                 type="password"
                 autocomplete="current-password"
                 placeholder="Minimum 8 characters"

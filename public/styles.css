@@ -232,7 +232,7 @@ select:focus {
   From Uiverse.io by ozgeozkaraa01 - https://uiverse.io/ozgeozkaraa01/sharp-rattlesnake-74
   MIT License, Copyright (c) ozgeozkaraa01 (Özgenur Özkara)
 */
-.uiverse-pwd-group {
+.uiverse-auth-group {
   display: flex;
   line-height: 30px;
   align-items: center;
@@ -240,7 +240,7 @@ select:focus {
   width: 100%;
 }
 
-.uiverse-pwd-group .uiverse-pwd-input {
+.uiverse-auth-group .uiverse-auth-input {
   width: 100%;
   height: 45px;
   line-height: 30px;
@@ -253,19 +253,19 @@ select:focus {
   transition: 0.5s ease;
 }
 
-.uiverse-pwd-group .uiverse-pwd-input::placeholder {
+.uiverse-auth-group .uiverse-auth-input::placeholder {
   color: #94a3b8;
 }
 
-.uiverse-pwd-group .uiverse-pwd-input:focus,
-.uiverse-pwd-group .uiverse-pwd-input:hover {
+.uiverse-auth-group .uiverse-auth-input:focus,
+.uiverse-auth-group .uiverse-auth-input:hover {
   outline: none;
   border-color: rgba(129, 140, 248);
   background-color: #fff;
   box-shadow: 0 0 0 5px rgb(129 140 248 / 30%);
 }
 
-.uiverse-pwd-icon {
+.uiverse-auth-icon {
   position: absolute;
   left: 1rem;
   fill: none;
