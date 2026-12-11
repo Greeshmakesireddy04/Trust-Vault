@@ -5,6 +5,7 @@ const state = {
   documents: [],
   auditLogs: [],
   shareDoc: null,
+  uploading: false,
 };
 
 const els = {
@@ -487,10 +488,12 @@ els.verifyAudit.addEventListener('click', verifyAuditTrail);
 
 els.uploadForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (state.uploading) return;
   const file = els.uploadFile.files && els.uploadFile.files[0];
   if (!file) return;
 
-  els.uploadBtn.disabled = true;
+  state.uploading = true;
+  els.uploadBtn.setAttribute('aria-busy', 'true');
   try {
     const form = new FormData();
     form.append('file', file);
@@ -504,7 +507,8 @@ els.uploadForm.addEventListener('submit', async (e) => {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    els.uploadBtn.disabled = false;
+    state.uploading = false;
+    els.uploadBtn.removeAttribute('aria-busy');
   }
 });
 

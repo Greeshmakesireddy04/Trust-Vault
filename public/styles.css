@@ -340,6 +340,150 @@ select:focus {
   color: var(--muted);
 }
 
+/*
+  From Uiverse.io by SelfMadeSystem - https://uiverse.io/SelfMadeSystem/quiet-panda-44
+  MIT License, Copyright (c) SelfMadeSystem (SelfMadeSystem)
+*/
+.uiverse-upload-btn {
+  position: relative;
+  width: 10rem;
+  height: 3rem;
+  padding: 0;
+  cursor: pointer;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.uiverse-upload-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.uiverse-upload-btn svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.uiverse-upload-border {
+  width: 100%;
+  height: 100%;
+  stroke: var(--text);
+  stroke-width: 2px;
+  fill: transparent;
+  rx: 1em;
+  ry: 1em;
+  stroke-dasharray: 25;
+  transition: fill 0.25s;
+  animation: 4s linear infinite uiverse-upload-stroke;
+}
+
+.uiverse-upload-btn:hover .uiverse-upload-border {
+  fill: rgba(233, 238, 251, 0.08);
+}
+
+.uiverse-upload-btn:focus .uiverse-upload-border {
+  transition: fill 0.25s 7.75s;
+  fill: transparent;
+  stroke: transparent;
+}
+
+@keyframes uiverse-upload-stroke {
+  0% {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.uiverse-upload-txt {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+}
+
+.uiverse-upload-txt::after {
+  content: "";
+}
+
+.uiverse-upload-btn:focus .uiverse-upload-txt {
+  opacity: 0;
+  transition: opacity 0.25s 8s;
+}
+
+.uiverse-upload-btn:focus .uiverse-upload-txt::after {
+  animation: 0.66666s uiverse-upload-anim step-end forwards,
+    1.33333s 0.6666s uiverse-upload-anim2 linear infinite alternate;
+}
+
+@keyframes uiverse-upload-anim {
+  0% {
+    content: "i";
+  }
+  50% {
+    content: "in";
+  }
+  to {
+    content: "ing";
+  }
+}
+
+@keyframes uiverse-upload-anim2 {
+  0% {
+    content: "ing";
+  }
+  33% {
+    content: "ing.";
+  }
+  66% {
+    content: "ing..";
+  }
+  to {
+    content: "ing...";
+  }
+}
+
+.uiverse-upload-loading {
+  width: 100%;
+  height: 100%;
+  stroke: #4f7cff;
+  stroke-width: 2px;
+  fill: none;
+  rx: 1em;
+  ry: 1em;
+  stroke-dasharray: 0 100;
+}
+
+.uiverse-upload-btn:focus .uiverse-upload-loading {
+  transition: stroke 0.5s 7.5s, stroke-dasharray 8s 0.5s ease-out;
+  stroke: #08ca08;
+  stroke-dasharray: 100 0;
+}
+
+.uiverse-upload-done {
+  fill: none;
+  stroke: var(--text);
+  stroke-dasharray: 0 100;
+}
+
+.uiverse-upload-btn:focus .uiverse-upload-done-cloud {
+  transition: stroke-dasharray 0.75s 8.5s ease-out;
+  stroke-dasharray: 100 0;
+}
+
+.uiverse-upload-btn:focus .uiverse-upload-done-check {
+  transition: stroke-dasharray 0.5s 9.2s ease-out;
+  stroke: #08ca08;
+  stroke-dasharray: 100 0;
+}
+
 /* Tables */
 .table-wrap {
   overflow-x: auto;
