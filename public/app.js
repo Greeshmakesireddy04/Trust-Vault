@@ -138,7 +138,10 @@ function setSignedOut() {
 function switchTab(tabName) {
   state.activeTab = tabName;
   for (const btn of els.navTabs) {
-    btn.classList.toggle('active', btn.dataset.tab === tabName);
+    const isActive = btn.dataset.tab === tabName;
+    btn.classList.toggle('active', isActive);
+    btn.classList.toggle('btn-primary', isActive);
+    btn.classList.toggle('btn-secondary', !isActive);
   }
   for (const [name, panel] of Object.entries(els.panels)) {
     panel.classList.toggle('hidden', name !== tabName);
