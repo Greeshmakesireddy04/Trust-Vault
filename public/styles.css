@@ -353,18 +353,56 @@ select:focus {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 14px;
-  border: 1px dashed #cbd5e1;
-  border-radius: var(--radius);
-  background: #f8fafc;
+  gap: 16px;
   margin-bottom: 18px;
 }
 
-.upload-bar input[type="file"] {
-  flex: 1;
-  min-width: 220px;
-  color: var(--muted);
+/*
+  From Uiverse.io by escannord - https://uiverse.io/escannord/good-insect-28
+  MIT License, Copyright (c) escannord
+*/
+.uiverse-dropzone-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.uiverse-dropzone {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  width: 250px;
+  height: 190px;
+  border: 2px dashed #ccc;
+  border-radius: 10px;
+  align-items: center;
+  text-align: center;
+  padding: 10px;
+  color: #404040;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.uiverse-dropzone:hover,
+.uiverse-dropzone.is-dragover {
+  border-color: var(--primary);
+  background: #f8fafc;
+}
+
+.uiverse-dropzone svg path {
+  fill: #010002;
+}
+
+.uiverse-dropzone-text {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.35;
+  word-break: break-word;
 }
 
 /*

@@ -6,6 +6,7 @@ const state = {
   auditLogs: [],
   shareDoc: null,
   uploading: false,
+  droppedFile: null,
 };
 
 const els = {
@@ -28,6 +29,8 @@ const els = {
     audit: document.getElementById('panel-audit'),
   },
   uploadForm: document.getElementById('upload-form'),
+  uploadDropzone: document.getElementById('upload-dropzone'),
+  uploadDropzoneText: document.getElementById('upload-dropzone-text'),
   uploadFile: document.getElementById('upload-file'),
   uploadBtn: document.getElementById('upload-btn'),
   refreshMyDocs: document.getElementById('refresh-my-docs'),
@@ -489,11 +492,59 @@ els.refreshSharedDocs.addEventListener('click', loadDocuments);
 els.refreshAudit.addEventListener('click', loadAuditLogs);
 els.verifyAudit.addEventListener('click', verifyAuditTrail);
 
+const DEFAULT_DROPZONE_TEXT =
+  'drag and drop your file here or click to select a file!';
+
+function getSelectedUploadFile() {
+  return (els.uploadFile.files && els.uploadFile.files[0]) || state.droppedFile;
+}
+
+function updateDropzoneLabel() {
+  const file = getSelectedUploadFile();
+  els.uploadDropzoneText.textContent = file
+    ? `Selected: ${file.name}`
+    : DEFAULT_DROPZONE_TEXT;
+}
+
+els.uploadFile.addEventListener('change', () => {
+  state.droppedFile = null;
+  updateDropzoneLabel();
+});
+
+for (const evtName of ['dragenter', 'dragover']) {
+  els.uploadDropzone.addEventListener(evtName, (e) => {
+    e.preventDefault();
+    els.uploadDropzone.classList.add('is-dragover');
+  });
+}
+
+for (const evtName of ['dragleave', 'drop']) {
+  els.uploadDropzone.addEventListener(evtName, (e) => {
+    e.preventDefault();
+    els.uploadDropzone.classList.remove('is-dragover');
+  });
+}
+
+els.uploadDropzone.addEventListener('drop', (e) => {
+  const dropped = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!dropped) return;
+  state.droppedFile = dropped;
+  try {
+    const dt = new DataTransfer();
+    dt.items.add(dropped);
+    els.uploadFile.files = dt.files;
+  } catch (_ignored) {}
+  updateDropzoneLabel();
+});
+
 els.uploadForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (state.uploading) return;
-  const file = els.uploadFile.files && els.uploadFile.files[0];
-  if (!file) return;
+  const file = getSelectedUploadFile();
+  if (!file) {
+    showToast('Please select or drop a file first.', 'error');
+    return;
+  }
 
   state.uploading = true;
   els.uploadBtn.setAttribute('aria-busy', 'true');
@@ -505,6 +556,8 @@ els.uploadForm.addEventListener('submit', async (e) => {
       body: form,
     });
     els.uploadForm.reset();
+    state.droppedFile = null;
+    updateDropzoneLabel();
     showToast(`Uploaded "${file.name}".`, 'success');
     await loadDocuments();
   } catch (err) {
