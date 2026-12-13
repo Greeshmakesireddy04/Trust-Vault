@@ -1,15 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trust-vault-security-'));
-const uploadsDir = path.join(tempDir, 'uploads');
-process.env.DB_PATH = path.join(tempDir, 'security.db');
-process.env.UPLOAD_DIR = uploadsDir;
+process.env.USE_PGLITE = '1';
 
-const { db, runMigrations } = require('../src/db');
+const { query, exec, runMigrations, closeDb } = require('../src/db');
 const { createApp } = require('../src/app');
 const { GENESIS_HASH } = require('../src/auditHash');
 
@@ -17,7 +11,7 @@ let server;
 let baseUrl;
 
 test.before(async () => {
-  runMigrations();
+  await runMigrations();
   const app = createApp();
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -32,8 +26,7 @@ test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
-  db.close();
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  await closeDb();
 });
 
 async function signup(email, password = 'SuperSecretPassword123') {
@@ -54,15 +47,15 @@ test('G1–G5 security guarantees: IDOR, immediate revocation, view vs download,
   const bob = await signup('bob@example.com');
   const charlie = await signup('charlie@example.com');
   const admin = await signup('admin@example.com');
-  db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(admin.user.id);
+  await query("UPDATE users SET role = 'admin' WHERE id = $1", [admin.user.id]);
 
   // Unauthenticated checks
   assert.equal((await fetch(`${baseUrl}/api/documents`)).status, 401);
   assert.equal((await fetch(`${baseUrl}/api/audit`)).status, 401);
   assert.equal((await fetch(`${baseUrl}/api/audit/verify`)).status, 401);
 
-  // Upload a private file (also verify UUID disk name and hidden storage_key)
-  const payload = 'Top-secret Trust-Vault document.';
+  // Upload a private file (also verify UUID storage_key, BYTEA blob, and hidden storage_key)
+  const payload = 'Top-secret Citadel document.';
   const form = new FormData();
   form.append('file', new Blob([payload], { type: 'text/plain' }), '../../secret.txt');
   const uploadRes = await fetch(`${baseUrl}/api/documents`, {
@@ -75,9 +68,15 @@ test('G1–G5 security guarantees: IDOR, immediate revocation, view vs download,
   assert.equal(doc.original_name, 'secret.txt');
   assert.equal(doc.storage_key, undefined);
 
-  const dbDoc = db.prepare('SELECT storage_key FROM documents WHERE id = ?').get(doc.id);
+  const dbDoc = (
+    await query('SELECT storage_key FROM documents WHERE id = $1', [doc.id])
+  ).rows[0];
   assert.match(dbDoc.storage_key, /^[0-9a-f-]{36}$/i);
-  assert.deepEqual(fs.readdirSync(uploadsDir), [dbDoc.storage_key]);
+
+  const blobRow = (
+    await query('SELECT content FROM document_blobs WHERE document_id = $1', [doc.id])
+  ).rows[0];
+  assert.equal(Buffer.from(blobRow.content).toString(), payload);
 
   // G1: IDOR denied (Bob is neither owner nor in shares)
   for (const suffix of ['', '/view', '/download']) {
@@ -173,13 +172,16 @@ test('G1–G5 security guarantees: IDOR, immediate revocation, view vs download,
     assert.equal(blocked.status, 403);
   }
 
-  // Delete document by owner -> file removed, audit history retained (no ON DELETE CASCADE)
+  // Delete document by owner -> blob removed, audit history retained (no ON DELETE CASCADE)
   const deleteRes = await fetch(`${baseUrl}/api/documents/${doc.id}`, {
     method: 'DELETE',
     headers: { Cookie: alice.cookie },
   });
   assert.equal(deleteRes.status, 200);
-  assert.deepEqual(fs.readdirSync(uploadsDir), []);
+  assert.deepEqual(
+    (await query('SELECT document_id FROM document_blobs')).rows,
+    []
+  );
 
   // Logout and Login to complete all audited lifecycle actions
   const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
@@ -200,7 +202,7 @@ test('G1–G5 security guarantees: IDOR, immediate revocation, view vs download,
   const aliceLoginCookie = loginRes.headers.get('set-cookie').split(';')[0];
 
   // G5a: Audit completeness — exact counts for every action type performed
-  const allRows = db.prepare('SELECT * FROM audit_logs ORDER BY id ASC').all();
+  const allRows = (await query('SELECT * FROM audit_logs ORDER BY id ASC')).rows;
   const countAction = (action) => allRows.filter((r) => r.action === action).length;
   assert.equal(countAction('auth.signup'), 4);
   assert.equal(countAction('auth.login'), 1);
@@ -246,13 +248,13 @@ test('G1–G5 security guarantees: IDOR, immediate revocation, view vs download,
     }
   }
 
-  // G5d: SQLite triggers block UPDATE and DELETE directly at the DB layer
-  assert.throws(
-    () => db.prepare("UPDATE audit_logs SET action = 'forged' WHERE id = 1").run(),
+  // G5d: PostgreSQL triggers block UPDATE and DELETE directly at the DB layer
+  await assert.rejects(
+    () => query("UPDATE audit_logs SET action = 'forged' WHERE id = 1"),
     /append-only: updates are forbidden/
   );
-  assert.throws(
-    () => db.prepare('DELETE FROM audit_logs WHERE id = 1').run(),
+  await assert.rejects(
+    () => query('DELETE FROM audit_logs WHERE id = 1'),
     /append-only: deletes are forbidden/
   );
 
@@ -272,14 +274,13 @@ test('G1–G5 security guarantees: IDOR, immediate revocation, view vs download,
   assert.equal(verifyOkBody.brokenAtId, null);
 
   // Simulate out-of-band DB tampering (bypassing trigger via DROP TRIGGER) -> verify catches it
-  db.exec('DROP TRIGGER prevent_audit_logs_update;');
-  db.prepare("UPDATE audit_logs SET details = 'tampered!' WHERE id = 2").run();
-  db.exec(`
+  await exec('DROP TRIGGER prevent_audit_logs_update ON audit_logs;');
+  await query("UPDATE audit_logs SET details = 'tampered!' WHERE id = 2");
+  await exec(`
     CREATE TRIGGER prevent_audit_logs_update
     BEFORE UPDATE ON audit_logs
-    BEGIN
-      SELECT RAISE(ABORT, 'audit_logs is append-only: updates are forbidden');
-    END;
+    FOR EACH ROW
+    EXECUTE FUNCTION prevent_audit_logs_mutation();
   `);
 
   const verifyTampered = await fetch(`${baseUrl}/api/audit/verify`, {

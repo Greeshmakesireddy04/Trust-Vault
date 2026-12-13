@@ -1,4 +1,13 @@
 require('dotenv').config();
-const { runMigrations } = require('./db');
+const { runMigrations, closeDb } = require('./db');
 
-runMigrations();
+(async () => {
+  try {
+    await runMigrations();
+  } finally {
+    await closeDb();
+  }
+})().catch((err) => {
+  console.error('Migration failed:', err);
+  process.exit(1);
+});

@@ -1,15 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trust-vault-docs-'));
-const uploadsDir = path.join(tempDir, 'uploads');
-process.env.DB_PATH = path.join(tempDir, 'test.db');
-process.env.UPLOAD_DIR = uploadsDir;
+process.env.USE_PGLITE = '1';
 
-const { db, runMigrations } = require('../src/db');
+const { query, runMigrations, closeDb } = require('../src/db');
 const { createApp } = require('../src/app');
 const { getDocumentAccess } = require('../src/access');
 
@@ -17,7 +11,7 @@ let server;
 let baseUrl;
 
 test.before(async () => {
-  runMigrations();
+  await runMigrations();
   const app = createApp();
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -32,8 +26,7 @@ test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
-  db.close();
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  await closeDb();
 });
 
 async function signupUser(email, password = 'SuperSecretPassword123') {
@@ -48,7 +41,7 @@ async function signupUser(email, password = 'SuperSecretPassword123') {
   return { user: body.user, cookie };
 }
 
-test('private document upload, UUID disk storage, G1/G3 access control, and security headers', async () => {
+test('private document upload, UUID key, BYTEA storage, G1/G3 access control, and security headers', async () => {
   const alice = await signupUser('alice@example.com');
   const bob = await signupUser('bob@example.com');
 
@@ -64,7 +57,7 @@ test('private document upload, UUID disk storage, G1/G3 access control, and secu
   });
   assert.equal(unauthUpload.status, 401);
 
-  // 2. Owner uploads a file; stored with random UUID filename on disk
+  // 2. Owner uploads a file; stored with random UUID key and BYTEA blob in PostgreSQL
   const payloadContent = 'Confidential vault document contents.';
   const form = new FormData();
   form.append(
@@ -88,15 +81,21 @@ test('private document upload, UUID disk storage, G1/G3 access control, and secu
   assert.equal(doc.permission, 'owner');
   assert.equal(doc.storage_key, undefined);
 
-  const dbDoc = db.prepare('SELECT * FROM documents WHERE id = ?').get(doc.id);
+  const dbDoc = (
+    await query('SELECT * FROM documents WHERE id = $1', [doc.id])
+  ).rows[0];
   assert.ok(dbDoc);
   assert.match(
     dbDoc.storage_key,
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
   );
   assert.notEqual(dbDoc.storage_key, dbDoc.original_name);
-  const diskFiles = fs.readdirSync(uploadsDir);
-  assert.deepEqual(diskFiles, [dbDoc.storage_key]);
+
+  const blobRow = (
+    await query('SELECT content FROM document_blobs WHERE document_id = $1', [doc.id])
+  ).rows[0];
+  assert.ok(blobRow);
+  assert.equal(Buffer.from(blobRow.content).toString(), payloadContent);
 
   // 3. Owner can list, inspect metadata, view, and download
   const aliceList = await fetch(`${baseUrl}/api/documents`, {
@@ -142,16 +141,17 @@ test('private document upload, UUID disk storage, G1/G3 access control, and secu
   }
 
   // Direct helper check
-  const deniedAccess = getDocumentAccess(bob.user, doc.id);
+  const deniedAccess = await getDocumentAccess(bob.user, doc.id);
   assert.equal(deniedAccess.exists, true);
   assert.equal(deniedAccess.allowed, false);
   assert.equal(deniedAccess.canView, false);
   assert.equal(deniedAccess.canDownload, false);
 
   // 5. Enforce G3: grant 'view' share -> /view works with strict headers, /download gets 403
-  db.prepare(
-    "INSERT INTO shares (document_id, user_id, permission) VALUES (?, ?, 'view')"
-  ).run(doc.id, bob.user.id);
+  await query(
+    "INSERT INTO shares (document_id, user_id, permission) VALUES ($1, $2, 'view')",
+    [doc.id, bob.user.id]
+  );
 
   const bobMeta = await fetch(`${baseUrl}/api/documents/${doc.id}`, {
     headers: { Cookie: bob.cookie },
@@ -174,9 +174,10 @@ test('private document upload, UUID disk storage, G1/G3 access control, and secu
   assert.equal(bobDownloadDenied.status, 403);
 
   // 6. Live DB permission update: upgrade Bob to 'download', then revoke
-  db.prepare(
-    "UPDATE shares SET permission = 'download' WHERE document_id = ? AND user_id = ?"
-  ).run(doc.id, bob.user.id);
+  await query(
+    "UPDATE shares SET permission = 'download' WHERE document_id = $1 AND user_id = $2",
+    [doc.id, bob.user.id]
+  );
 
   const bobDownloadAllowed = await fetch(`${baseUrl}/api/documents/${doc.id}/download`, {
     headers: { Cookie: bob.cookie },
@@ -185,10 +186,10 @@ test('private document upload, UUID disk storage, G1/G3 access control, and secu
   assert.equal(bobDownloadAllowed.headers.get('cache-control'), 'no-store, private');
   assert.equal(await bobDownloadAllowed.text(), payloadContent);
 
-  db.prepare('DELETE FROM shares WHERE document_id = ? AND user_id = ?').run(
+  await query('DELETE FROM shares WHERE document_id = $1 AND user_id = $2', [
     doc.id,
-    bob.user.id
-  );
+    bob.user.id,
+  ]);
   const bobAfterRevoke = await fetch(`${baseUrl}/api/documents/${doc.id}/view`, {
     headers: { Cookie: bob.cookie },
   });

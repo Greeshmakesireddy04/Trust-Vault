@@ -1,5 +1,5 @@
 const express = require('express');
-const { db } = require('../db');
+const { query } = require('../db');
 const {
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
@@ -14,33 +14,6 @@ const { recordAuditEvent } = require('../audit');
 
 const router = express.Router();
 
-let stmts;
-function getStatements() {
-  if (!stmts) {
-    stmts = {
-      insertUser: db.prepare(
-        "INSERT INTO users (email, password_hash, role) VALUES (?, ?, 'user')"
-      ),
-      findUserByEmail: db.prepare(
-        'SELECT id, email, password_hash, role FROM users WHERE email = ?'
-      ),
-      insertSession: db.prepare(
-        'INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)'
-      ),
-      deleteSessionByHash: db.prepare(
-        'DELETE FROM sessions WHERE token_hash = ?'
-      ),
-      findSessionUserByHash: db.prepare(`
-        SELECT u.id, u.email
-        FROM sessions s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.token_hash = ?
-      `),
-    };
-  }
-  return stmts;
-}
-
 function normalizeEmail(value) {
   if (typeof value !== 'string') return '';
   return value.trim().toLowerCase();
@@ -50,10 +23,13 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function createSessionForUser(req, res, userId) {
+async function createSessionForUser(req, res, userId) {
   const { token, tokenHash } = generateSessionToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-  getStatements().insertSession.run(userId, tokenHash, expiresAt);
+  await query(
+    'INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)',
+    [userId, tokenHash, expiresAt]
+  );
   res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
 }
 
@@ -75,21 +51,20 @@ router.post('/signup', async (req, res) => {
 
   try {
     // Always force role = 'user' on signup; never trust req.body.role.
-    const result = getStatements().insertUser.run(email, passwordHash);
-    const user = {
-      id: result.lastInsertRowid,
-      email,
-      role: 'user',
-    };
-    createSessionForUser(req, res, user.id);
-    recordAuditEvent({
+    const { rows } = await query(
+      "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'user') RETURNING id, email, role",
+      [email, passwordHash]
+    );
+    const user = rows[0];
+    await createSessionForUser(req, res, user.id);
+    await recordAuditEvent({
       actorUserId: user.id,
       actorEmail: user.email,
       action: 'auth.signup',
     });
     return res.status(201).json({ user });
   } catch (err) {
-    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+    if (err.code === '23505') {
       return res.status(409).json({ error: 'Email is already registered.' });
     }
     throw err;
@@ -105,9 +80,13 @@ router.post('/login', async (req, res) => {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
-  const userRecord = getStatements().findUserByEmail.get(email);
+  const { rows } = await query(
+    'SELECT id, email, password_hash, role FROM users WHERE email = $1',
+    [email]
+  );
+  const userRecord = rows[0];
   if (!userRecord) {
-    recordAuditEvent({
+    await recordAuditEvent({
       actorEmail: email,
       action: 'auth.login_failed',
       details: 'unknown email',
@@ -117,7 +96,7 @@ router.post('/login', async (req, res) => {
 
   const valid = await verifyPassword(password, userRecord.password_hash);
   if (!valid) {
-    recordAuditEvent({
+    await recordAuditEvent({
       actorUserId: userRecord.id,
       actorEmail: userRecord.email,
       action: 'auth.login_failed',
@@ -126,8 +105,8 @@ router.post('/login', async (req, res) => {
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
-  createSessionForUser(req, res, userRecord.id);
-  recordAuditEvent({
+  await createSessionForUser(req, res, userRecord.id);
+  await recordAuditEvent({
     actorUserId: userRecord.id,
     actorEmail: userRecord.email,
     action: 'auth.login',
@@ -141,14 +120,23 @@ router.post('/login', async (req, res) => {
   });
 });
 
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res) => {
   const rawToken = req.cookies && req.cookies[SESSION_COOKIE_NAME];
   if (typeof rawToken === 'string' && rawToken.length > 0) {
     const tokenHash = hashSessionToken(rawToken);
-    const sessionUser = getStatements().findSessionUserByHash.get(tokenHash);
-    getStatements().deleteSessionByHash.run(tokenHash);
+    const { rows } = await query(
+      `
+        SELECT u.id, u.email
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = $1
+      `,
+      [tokenHash]
+    );
+    await query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
+    const sessionUser = rows[0];
     if (sessionUser) {
-      recordAuditEvent({
+      await recordAuditEvent({
         actorUserId: sessionUser.id,
         actorEmail: sessionUser.email,
         action: 'auth.logout',

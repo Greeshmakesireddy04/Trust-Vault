@@ -1,21 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const crypto = require('node:crypto');
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trust-vault-test-'));
-process.env.DB_PATH = path.join(tempDir, 'test.db');
+process.env.USE_PGLITE = '1';
 
-const { db, runMigrations } = require('../src/db');
+const { query, runMigrations, closeDb } = require('../src/db');
 const { createApp } = require('../src/app');
 
 let server;
 let baseUrl;
 
 test.before(async () => {
-  runMigrations();
+  await runMigrations();
   const app = createApp();
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -30,14 +26,12 @@ test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
-  db.close();
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  await closeDb();
 });
 
 function extractCookiePair(setCookieHeader) {
   assert.ok(setCookieHeader, 'Expected Set-Cookie header');
-  const firstPart = setCookieHeader.split(';')[0];
-  return firstPart;
+  return setCookieHeader.split(';')[0];
 }
 
 test('signup, me, logout, and login flow enforces security rules', async () => {
@@ -64,14 +58,21 @@ test('signup, me, logout, and login flow enforces security rules', async () => {
   const rawToken = cookiePair.split('=')[1];
 
   // Verify DB stores salted scrypt hash and SHA-256 session token hash
-  const dbUser = db.prepare('SELECT * FROM users WHERE email = ?').get('alice@example.com');
+  const dbUser = (
+    await query('SELECT * FROM users WHERE email = $1', ['alice@example.com'])
+  ).rows[0];
   assert.ok(dbUser);
   assert.equal(dbUser.role, 'user');
   assert.notEqual(dbUser.password_hash, 'SuperSecretPassword123');
   assert.match(dbUser.password_hash, /^[0-9a-f]{32}:[0-9a-f]{128}$/);
 
-  const expectedTokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-  const dbSession = db.prepare('SELECT * FROM sessions WHERE user_id = ?').get(dbUser.id);
+  const expectedTokenHash = crypto
+    .createHash('sha256')
+    .update(rawToken)
+    .digest('hex');
+  const dbSession = (
+    await query('SELECT * FROM sessions WHERE user_id = $1', [dbUser.id])
+  ).rows[0];
   assert.ok(dbSession);
   assert.equal(dbSession.token_hash, expectedTokenHash);
 

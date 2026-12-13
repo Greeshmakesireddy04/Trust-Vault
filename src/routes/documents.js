@@ -1,9 +1,8 @@
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const multer = require('multer');
-const { db, uploadsDir } = require('../db');
+const { query, withTransaction } = require('../db');
 const { getDocumentAccess, parsePositiveInt } = require('../access');
 const { requireAuth } = require('../middleware/requireAuth');
 const { recordAuditEvent } = require('../audit');
@@ -13,104 +12,13 @@ router.use(requireAuth);
 
 const MAX_UPLOAD_BYTES =
   Number(process.env.MAX_UPLOAD_BYTES) || 25 * 1024 * 1024;
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VIEW_CSP =
   "default-src 'none'; script-src 'none'; style-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox";
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    fs.mkdirSync(uploadsDir, { recursive: true });
-    cb(null, uploadsDir);
-  },
-  filename: (_req, _file, cb) => {
-    // Never write the user-supplied filename to disk.
-    cb(null, crypto.randomUUID());
-  },
-});
-
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: MAX_UPLOAD_BYTES },
 });
-
-let stmts;
-function getStatements() {
-  if (!stmts) {
-    stmts = {
-      insertDocument: db.prepare(`
-        INSERT INTO documents (owner_id, original_name, storage_key, mime_type, size_bytes)
-        VALUES (?, ?, ?, ?, ?)
-      `),
-      findDocumentById: db.prepare(`
-        SELECT
-          d.id,
-          d.owner_id,
-          owner.email AS owner_email,
-          d.original_name,
-          d.storage_key,
-          d.mime_type,
-          d.size_bytes,
-          d.created_at
-        FROM documents d
-        JOIN users owner ON owner.id = d.owner_id
-        WHERE d.id = ?
-      `),
-      listAccessibleDocuments: db.prepare(`
-        SELECT
-          d.id,
-          d.owner_id,
-          owner.email AS owner_email,
-          d.original_name,
-          d.mime_type,
-          d.size_bytes,
-          d.created_at,
-          CASE
-            WHEN d.owner_id = ? THEN 'owner'
-            ELSE s.permission
-          END AS permission
-        FROM documents d
-        JOIN users owner ON owner.id = d.owner_id
-        LEFT JOIN shares s
-          ON s.document_id = d.id AND s.user_id = ?
-        WHERE d.owner_id = ? OR s.user_id = ?
-        ORDER BY d.id DESC
-      `),
-      listSharesForDocument: db.prepare(`
-        SELECT
-          s.id,
-          s.document_id,
-          s.user_id,
-          u.email,
-          s.permission,
-          s.created_at
-        FROM shares s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.document_id = ?
-        ORDER BY s.created_at DESC, s.id DESC
-      `),
-      findUserByEmail: db.prepare('SELECT id, email FROM users WHERE email = ?'),
-      findUserById: db.prepare('SELECT id, email FROM users WHERE id = ?'),
-      upsertShare: db.prepare(`
-        INSERT INTO shares (document_id, user_id, permission)
-        VALUES (?, ?, ?)
-        ON CONFLICT(document_id, user_id)
-        DO UPDATE SET permission = excluded.permission, created_at = datetime('now')
-      `),
-      findShareForUser: db.prepare(`
-        SELECT s.id, s.document_id, s.user_id, u.email, s.permission, s.created_at
-        FROM shares s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.document_id = ? AND s.user_id = ?
-      `),
-      deleteShare: db.prepare(
-        'DELETE FROM shares WHERE document_id = ? AND user_id = ?'
-      ),
-      deleteDocumentById: db.prepare('DELETE FROM documents WHERE id = ?'),
-    };
-  }
-  return stmts;
-}
 
 function toPublicDocument(doc, permission) {
   return {
@@ -119,7 +27,7 @@ function toPublicDocument(doc, permission) {
     owner_email: doc.owner_email,
     original_name: doc.original_name,
     mime_type: doc.mime_type,
-    size_bytes: doc.size_bytes,
+    size_bytes: Number(doc.size_bytes),
     created_at: doc.created_at,
     permission,
   };
@@ -144,26 +52,14 @@ function formatContentDisposition(dispositionType, filename) {
   return `${dispositionType}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
-function resolveSafeStoragePath(storageKey) {
-  if (typeof storageKey !== 'string' || !UUID_REGEX.test(storageKey)) {
-    return null;
-  }
-  const baseDir = path.resolve(uploadsDir);
-  const resolved = path.resolve(baseDir, storageKey);
-  if (!resolved.startsWith(baseDir + path.sep)) {
-    return null;
-  }
-  return resolved;
-}
-
-function resolveAuthorizedAccess(req, res, { requireDownload = false } = {}) {
-  const access = getDocumentAccess(req.user, req.params.id);
+async function resolveAuthorizedAccess(req, res, { requireDownload = false } = {}) {
+  const access = await getDocumentAccess(req.user, req.params.id);
   if (!access.exists) {
     res.status(404).json({ error: 'Document not found.' });
     return null;
   }
   if (!access.allowed) {
-    recordAuditEvent({
+    await recordAuditEvent({
       actorUserId: req.user.id,
       actorEmail: req.user.email,
       action: 'access.denied',
@@ -176,7 +72,7 @@ function resolveAuthorizedAccess(req, res, { requireDownload = false } = {}) {
     return null;
   }
   if (requireDownload && !access.canDownload) {
-    recordAuditEvent({
+    await recordAuditEvent({
       actorUserId: req.user.id,
       actorEmail: req.user.email,
       action: 'access.denied',
@@ -194,19 +90,35 @@ function resolveAuthorizedAccess(req, res, { requireDownload = false } = {}) {
 /**
  * Enforce G4: only the document owner or an admin can manage shares or delete the document.
  */
-function resolveOwnerOrAdminAccess(req, res, actionName) {
+async function resolveOwnerOrAdminAccess(req, res, actionName) {
   const docId = parsePositiveInt(req.params.id);
   if (!docId) {
     res.status(404).json({ error: 'Document not found.' });
     return null;
   }
-  const doc = getStatements().findDocumentById.get(docId);
+  const { rows } = await query(
+    `
+      SELECT
+        d.id,
+        d.owner_id,
+        owner.email AS owner_email,
+        d.original_name,
+        d.mime_type,
+        d.size_bytes,
+        d.created_at
+      FROM documents d
+      JOIN users owner ON owner.id = d.owner_id
+      WHERE d.id = $1
+    `,
+    [docId]
+  );
+  const doc = rows[0];
   if (!doc) {
     res.status(404).json({ error: 'Document not found.' });
     return null;
   }
   if (doc.owner_id !== req.user.id && req.user.role !== 'admin') {
-    recordAuditEvent({
+    await recordAuditEvent({
       actorUserId: req.user.id,
       actorEmail: req.user.email,
       action: 'access.denied',
@@ -225,22 +137,20 @@ function resolveOwnerOrAdminAccess(req, res, actionName) {
 
 async function serveDocumentFile(req, res, access, { dispositionType, csp, auditAction }) {
   const doc = access.document;
-  const filePath = resolveSafeStoragePath(doc.storage_key);
-  if (!filePath) {
+  const { rows } = await query(
+    'SELECT content FROM document_blobs WHERE document_id = $1',
+    [doc.id]
+  );
+  const blobRow = rows[0];
+  if (!blobRow) {
     return res.status(404).json({ error: 'Stored file not found.' });
   }
 
-  let stats;
-  try {
-    stats = await fs.promises.stat(filePath);
-  } catch (err) {
-    if (err.code === 'ENOENT') {
-      return res.status(404).json({ error: 'Stored file not found.' });
-    }
-    throw err;
-  }
+  const contentBuf = Buffer.isBuffer(blobRow.content)
+    ? blobRow.content
+    : Buffer.from(blobRow.content);
 
-  recordAuditEvent({
+  await recordAuditEvent({
     actorUserId: req.user.id,
     actorEmail: req.user.email,
     action: auditAction,
@@ -253,7 +163,7 @@ async function serveDocumentFile(req, res, access, { dispositionType, csp, audit
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Type', doc.mime_type || 'application/octet-stream');
-  res.setHeader('Content-Length', String(stats.size));
+  res.setHeader('Content-Length', String(contentBuf.length));
   res.setHeader(
     'Content-Disposition',
     formatContentDisposition(dispositionType, doc.original_name)
@@ -262,22 +172,10 @@ async function serveDocumentFile(req, res, access, { dispositionType, csp, audit
     res.setHeader('Content-Security-Policy', csp);
   }
 
-  const stream = fs.createReadStream(filePath);
-  res.on('close', () => {
-    if (!stream.destroyed) stream.destroy();
-  });
-  stream.on('error', (err) => {
-    console.error(err);
-    if (!res.headersSent) {
-      res.status(500).json({ error: 'Failed to read file.' });
-    } else {
-      res.destroy(err);
-    }
-  });
-  stream.pipe(res);
+  return res.status(200).send(contentBuf);
 }
 
-router.post('/', upload.single('file'), (req, res) => {
+router.post('/', upload.single('file'), async (req, res) => {
   if (!req.file) {
     return res
       .status(400)
@@ -285,55 +183,80 @@ router.post('/', upload.single('file'), (req, res) => {
   }
 
   const originalName = sanitizeOriginalName(req.file.originalname);
-  const storageKey = req.file.filename;
+  const storageKey = crypto.randomUUID();
   const mimeType =
     typeof req.file.mimetype === 'string' && req.file.mimetype
       ? req.file.mimetype
       : 'application/octet-stream';
   const sizeBytes = req.file.size;
 
-  try {
-    const result = getStatements().insertDocument.run(
-      req.user.id,
-      originalName,
-      storageKey,
-      mimeType,
-      sizeBytes
+  const created = await withTransaction(async (client) => {
+    const docRes = await client.query(
+      `
+        INSERT INTO documents (owner_id, original_name, storage_key, mime_type, size_bytes)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, owner_id, original_name, mime_type, size_bytes, created_at
+      `,
+      [req.user.id, originalName, storageKey, mimeType, sizeBytes]
     );
-    const created = getStatements().findDocumentById.get(result.lastInsertRowid);
-    recordAuditEvent({
-      actorUserId: req.user.id,
-      actorEmail: req.user.email,
-      action: 'document.upload',
-      documentId: created.id,
-      documentName: created.original_name,
-      documentOwnerId: created.owner_id,
-      details: `${created.size_bytes} bytes (${created.mime_type})`,
-    });
-    return res
-      .status(201)
-      .json({ document: toPublicDocument(created, 'owner') });
-  } catch (err) {
-    fs.unlink(req.file.path, () => {});
-    throw err;
-  }
+    const docRow = docRes.rows[0];
+    await client.query(
+      'INSERT INTO document_blobs (document_id, content) VALUES ($1, $2)',
+      [docRow.id, req.file.buffer]
+    );
+    return docRow;
+  });
+
+  await recordAuditEvent({
+    actorUserId: req.user.id,
+    actorEmail: req.user.email,
+    action: 'document.upload',
+    documentId: created.id,
+    documentName: created.original_name,
+    documentOwnerId: created.owner_id,
+    details: `${created.size_bytes} bytes (${created.mime_type})`,
+  });
+
+  return res.status(201).json({
+    document: toPublicDocument(
+      { ...created, owner_email: req.user.email },
+      'owner'
+    ),
+  });
 });
 
-router.get('/', (req, res) => {
-  const userId = req.user.id;
-  const rows = getStatements().listAccessibleDocuments.all(
-    userId,
-    userId,
-    userId,
-    userId
+router.get('/', async (req, res) => {
+  const { rows } = await query(
+    `
+      SELECT
+        d.id,
+        d.owner_id,
+        owner.email AS owner_email,
+        d.original_name,
+        d.mime_type,
+        d.size_bytes,
+        d.created_at,
+        CASE
+          WHEN d.owner_id = $1 THEN 'owner'
+          ELSE s.permission
+        END AS permission
+      FROM documents d
+      JOIN users owner ON owner.id = d.owner_id
+      LEFT JOIN shares s
+        ON s.document_id = d.id AND s.user_id = $1
+      WHERE d.owner_id = $1 OR s.user_id = $1
+      ORDER BY d.id DESC
+    `,
+    [req.user.id]
   );
+
   return res.status(200).json({
     documents: rows.map((row) => toPublicDocument(row, row.permission)),
   });
 });
 
-router.get('/:id', (req, res) => {
-  const access = resolveAuthorizedAccess(req, res);
+router.get('/:id', async (req, res) => {
+  const access = await resolveAuthorizedAccess(req, res);
   if (!access) return;
   return res.status(200).json({
     document: toPublicDocument(access.document, access.permission),
@@ -341,7 +264,7 @@ router.get('/:id', (req, res) => {
 });
 
 router.get('/:id/view', async (req, res) => {
-  const access = resolveAuthorizedAccess(req, res);
+  const access = await resolveAuthorizedAccess(req, res);
   if (!access) return;
   return serveDocumentFile(req, res, access, {
     dispositionType: 'inline',
@@ -351,7 +274,7 @@ router.get('/:id/view', async (req, res) => {
 });
 
 router.get('/:id/download', async (req, res) => {
-  const access = resolveAuthorizedAccess(req, res, { requireDownload: true });
+  const access = await resolveAuthorizedAccess(req, res, { requireDownload: true });
   if (!access) return;
   return serveDocumentFile(req, res, access, {
     dispositionType: 'attachment',
@@ -359,15 +282,30 @@ router.get('/:id/download', async (req, res) => {
   });
 });
 
-router.get('/:id/shares', (req, res) => {
-  const doc = resolveOwnerOrAdminAccess(req, res, 'list shares');
+router.get('/:id/shares', async (req, res) => {
+  const doc = await resolveOwnerOrAdminAccess(req, res, 'list shares');
   if (!doc) return;
-  const shares = getStatements().listSharesForDocument.all(doc.id);
-  return res.status(200).json({ shares });
+  const { rows } = await query(
+    `
+      SELECT
+        s.id,
+        s.document_id,
+        s.user_id,
+        u.email,
+        s.permission,
+        s.created_at
+      FROM shares s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.document_id = $1
+      ORDER BY s.created_at DESC, s.id DESC
+    `,
+    [doc.id]
+  );
+  return res.status(200).json({ shares: rows });
 });
 
-router.post('/:id/shares', (req, res) => {
-  const doc = resolveOwnerOrAdminAccess(req, res, 'grant share');
+router.post('/:id/shares', async (req, res) => {
+  const doc = await resolveOwnerOrAdminAccess(req, res, 'grant share');
   if (!doc) return;
 
   const body = req.body || {};
@@ -381,13 +319,20 @@ router.post('/:id/shares', (req, res) => {
   let targetUser = null;
   if (typeof body.email === 'string' && body.email.trim()) {
     const normalizedEmail = body.email.trim().toLowerCase();
-    targetUser = getStatements().findUserByEmail.get(normalizedEmail);
+    const { rows } = await query(
+      'SELECT id, email FROM users WHERE email = $1',
+      [normalizedEmail]
+    );
+    targetUser = rows[0] || null;
   } else if (body.userId !== undefined) {
     const parsedUserId = parsePositiveInt(body.userId);
     if (!parsedUserId) {
       return res.status(400).json({ error: 'Valid userId is required.' });
     }
-    targetUser = getStatements().findUserById.get(parsedUserId);
+    const { rows } = await query('SELECT id, email FROM users WHERE id = $1', [
+      parsedUserId,
+    ]);
+    targetUser = rows[0] || null;
   } else {
     return res
       .status(400)
@@ -403,10 +348,28 @@ router.post('/:id/shares', (req, res) => {
       .json({ error: 'Cannot share a document with its owner.' });
   }
 
-  getStatements().upsertShare.run(doc.id, targetUser.id, permission);
-  const share = getStatements().findShareForUser.get(doc.id, targetUser.id);
+  await query(
+    `
+      INSERT INTO shares (document_id, user_id, permission)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (document_id, user_id)
+      DO UPDATE SET permission = EXCLUDED.permission, created_at = NOW()
+    `,
+    [doc.id, targetUser.id, permission]
+  );
 
-  recordAuditEvent({
+  const { rows } = await query(
+    `
+      SELECT s.id, s.document_id, s.user_id, u.email, s.permission, s.created_at
+      FROM shares s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.document_id = $1 AND s.user_id = $2
+    `,
+    [doc.id, targetUser.id]
+  );
+  const share = rows[0];
+
+  await recordAuditEvent({
     actorUserId: req.user.id,
     actorEmail: req.user.email,
     action: 'share.grant',
@@ -421,8 +384,8 @@ router.post('/:id/shares', (req, res) => {
   return res.status(201).json({ share });
 });
 
-router.delete('/:id/shares/:userId', (req, res) => {
-  const doc = resolveOwnerOrAdminAccess(req, res, 'revoke share');
+router.delete('/:id/shares/:userId', async (req, res) => {
+  const doc = await resolveOwnerOrAdminAccess(req, res, 'revoke share');
   if (!doc) return;
 
   const targetUserId = parsePositiveInt(req.params.userId);
@@ -430,13 +393,26 @@ router.delete('/:id/shares/:userId', (req, res) => {
     return res.status(400).json({ error: 'Valid userId is required.' });
   }
 
-  const existing = getStatements().findShareForUser.get(doc.id, targetUserId);
+  const { rows } = await query(
+    `
+      SELECT s.id, s.document_id, s.user_id, u.email, s.permission
+      FROM shares s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.document_id = $1 AND s.user_id = $2
+    `,
+    [doc.id, targetUserId]
+  );
+  const existing = rows[0];
   if (!existing) {
     return res.status(404).json({ error: 'Share not found.' });
   }
 
-  getStatements().deleteShare.run(doc.id, targetUserId);
-  recordAuditEvent({
+  await query('DELETE FROM shares WHERE document_id = $1 AND user_id = $2', [
+    doc.id,
+    targetUserId,
+  ]);
+
+  await recordAuditEvent({
     actorUserId: req.user.id,
     actorEmail: req.user.email,
     action: 'share.revoke',
@@ -456,23 +432,12 @@ router.delete('/:id/shares/:userId', (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const doc = resolveOwnerOrAdminAccess(req, res, 'delete document');
+  const doc = await resolveOwnerOrAdminAccess(req, res, 'delete document');
   if (!doc) return;
 
-  const filePath = resolveSafeStoragePath(doc.storage_key);
-  getStatements().deleteDocumentById.run(doc.id);
+  await query('DELETE FROM documents WHERE id = $1', [doc.id]);
 
-  if (filePath) {
-    try {
-      await fs.promises.unlink(filePath);
-    } catch (err) {
-      if (err.code !== 'ENOENT') {
-        console.error('Failed to unlink deleted document file:', err);
-      }
-    }
-  }
-
-  recordAuditEvent({
+  await recordAuditEvent({
     actorUserId: req.user.id,
     actorEmail: req.user.email,
     action: 'document.delete',

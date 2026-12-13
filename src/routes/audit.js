@@ -1,5 +1,5 @@
 const express = require('express');
-const { db } = require('../db');
+const { query } = require('../db');
 const { requireAuth } = require('../middleware/requireAuth');
 const { verifyAuditChain } = require('../audit');
 
@@ -21,67 +21,46 @@ router.use((req, res, next) => {
   return next();
 });
 
-let stmts;
-function getStatements() {
-  if (!stmts) {
-    stmts = {
-      listAllLogs: db.prepare(`
-        SELECT
-          id,
-          actor_user_id,
-          actor_email,
-          action,
-          document_id,
-          document_name,
-          document_owner_id,
-          target_user_id,
-          target_email,
-          details,
-          created_at,
-          prev_hash,
-          entry_hash
-        FROM audit_logs
-        ORDER BY id DESC
-        LIMIT 500
-      `),
-      listUserLogs: db.prepare(`
-        SELECT
-          id,
-          actor_user_id,
-          actor_email,
-          action,
-          document_id,
-          document_name,
-          document_owner_id,
-          target_user_id,
-          target_email,
-          details,
-          created_at,
-          prev_hash,
-          entry_hash
-        FROM audit_logs
-        WHERE actor_user_id = ?
-           OR document_owner_id = ?
-           OR target_user_id = ?
-        ORDER BY id DESC
-        LIMIT 500
-      `),
-    };
-  }
-  return stmts;
-}
+const AUDIT_COLUMNS = `
+  id,
+  actor_user_id,
+  actor_email,
+  action,
+  document_id,
+  document_name,
+  document_owner_id,
+  target_user_id,
+  target_email,
+  details,
+  created_at,
+  prev_hash,
+  entry_hash
+`;
 
-router.get('/', (req, res) => {
-  const logs =
+router.get('/', async (req, res) => {
+  const { rows } =
     req.user.role === 'admin'
-      ? getStatements().listAllLogs.all()
-      : getStatements().listUserLogs.all(req.user.id, req.user.id, req.user.id);
+      ? await query(
+          `SELECT ${AUDIT_COLUMNS} FROM audit_logs ORDER BY id DESC LIMIT 500`
+        )
+      : await query(
+          `
+            SELECT ${AUDIT_COLUMNS}
+            FROM audit_logs
+            WHERE actor_user_id = $1
+               OR document_owner_id = $1
+               OR target_user_id = $1
+            ORDER BY id DESC
+            LIMIT 500
+          `,
+          [req.user.id]
+        );
 
-  return res.status(200).json({ logs });
+  return res.status(200).json({ logs: rows });
 });
 
-router.get('/verify', (_req, res) => {
-  const result = verifyAuditChain();
+router.get('/verify', async (_req, res) => {
+  const result = await verifyAuditChain();
   return res.status(200).json(result);
 });
 

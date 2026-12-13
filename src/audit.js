@@ -1,105 +1,10 @@
-const { db } = require('./db');
+const { query, withTransaction } = require('./db');
 const { GENESIS_HASH, computeAuditEntryHash } = require('./auditHash');
 
-let stmts;
-let appendAuditTx;
-
-function getStatements() {
-  if (!stmts) {
-    stmts = {
-      getTail: db.prepare(
-        'SELECT id, entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1'
-      ),
-      insertAudit: db.prepare(`
-        INSERT INTO audit_logs (
-          id,
-          actor_user_id,
-          actor_email,
-          action,
-          document_id,
-          document_name,
-          document_owner_id,
-          target_user_id,
-          target_email,
-          details,
-          created_at,
-          prev_hash,
-          entry_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `),
-      listAllChronological: db.prepare(`
-        SELECT
-          id,
-          actor_user_id,
-          actor_email,
-          action,
-          document_id,
-          document_name,
-          document_owner_id,
-          target_user_id,
-          target_email,
-          details,
-          created_at,
-          prev_hash,
-          entry_hash
-        FROM audit_logs
-        ORDER BY id ASC
-      `),
-    };
-  }
-  return stmts;
-}
-
-function getAppendTransaction() {
-  if (!appendAuditTx) {
-    appendAuditTx = db.transaction((entry) => {
-      const { getTail, insertAudit } = getStatements();
-      const tail = getTail.get();
-      const nextId = tail ? tail.id + 1 : 1;
-      const prevHash = tail ? tail.entry_hash : GENESIS_HASH;
-      const createdAt = new Date().toISOString();
-
-      const entryHash = computeAuditEntryHash({
-        id: nextId,
-        actor_user_id: entry.actorUserId,
-        actor_email: entry.actorEmail,
-        action: entry.action,
-        document_id: entry.documentId,
-        document_name: entry.documentName,
-        document_owner_id: entry.documentOwnerId,
-        target_user_id: entry.targetUserId,
-        target_email: entry.targetEmail,
-        details: entry.details,
-        created_at: createdAt,
-        prev_hash: prevHash,
-      });
-
-      insertAudit.run(
-        nextId,
-        entry.actorUserId,
-        entry.actorEmail,
-        entry.action,
-        entry.documentId,
-        entry.documentName,
-        entry.documentOwnerId,
-        entry.targetUserId,
-        entry.targetEmail,
-        entry.details,
-        createdAt,
-        prevHash,
-        entryHash
-      );
-
-      return { id: nextId, prev_hash: prevHash, entry_hash: entryHash };
-    });
-  }
-  return appendAuditTx;
-}
-
 /**
- * Append a tamper-evident, hash-chained audit entry inside a BEGIN IMMEDIATE transaction.
+ * Append a tamper-evident, hash-chained audit entry inside a locked PostgreSQL transaction.
  */
-function recordAuditEvent({
+async function recordAuditEvent({
   actorUserId = null,
   actorEmail = null,
   action,
@@ -111,17 +16,69 @@ function recordAuditEvent({
   details = null,
 }) {
   try {
-    // Use BEGIN IMMEDIATE so concurrent writers serialize cleanly when linking prev_hash.
-    return getAppendTransaction().immediate({
-      actorUserId,
-      actorEmail,
-      action,
-      documentId,
-      documentName,
-      documentOwnerId,
-      targetUserId,
-      targetEmail,
-      details,
+    return await withTransaction(async (client) => {
+      // Serialize concurrent audit writers so prev_hash links deterministically.
+      await client.query('LOCK TABLE audit_logs IN EXCLUSIVE MODE');
+
+      const { rows } = await client.query(
+        'SELECT id, entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1'
+      );
+      const tail = rows[0];
+      const nextId = tail ? tail.id + 1 : 1;
+      const prevHash = tail ? tail.entry_hash : GENESIS_HASH;
+      const createdAt = new Date().toISOString();
+
+      const entryHash = computeAuditEntryHash({
+        id: nextId,
+        actor_user_id: actorUserId,
+        actor_email: actorEmail,
+        action,
+        document_id: documentId,
+        document_name: documentName,
+        document_owner_id: documentOwnerId,
+        target_user_id: targetUserId,
+        target_email: targetEmail,
+        details,
+        created_at: createdAt,
+        prev_hash: prevHash,
+      });
+
+      await client.query(
+        `
+          INSERT INTO audit_logs (
+            id,
+            actor_user_id,
+            actor_email,
+            action,
+            document_id,
+            document_name,
+            document_owner_id,
+            target_user_id,
+            target_email,
+            details,
+            created_at,
+            prev_hash,
+            entry_hash
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        `,
+        [
+          nextId,
+          actorUserId,
+          actorEmail,
+          action,
+          documentId,
+          documentName,
+          documentOwnerId,
+          targetUserId,
+          targetEmail,
+          details,
+          createdAt,
+          prevHash,
+          entryHash,
+        ]
+      );
+
+      return { id: nextId, prev_hash: prevHash, entry_hash: entryHash };
     });
   } catch (err) {
     console.error('Failed to record audit event:', err);
@@ -132,8 +89,26 @@ function recordAuditEvent({
 /**
  * Recompute and verify the entire audit_logs SHA-256 hash chain from genesis to head.
  */
-function verifyAuditChain() {
-  const rows = getStatements().listAllChronological.all();
+async function verifyAuditChain() {
+  const { rows } = await query(`
+    SELECT
+      id,
+      actor_user_id,
+      actor_email,
+      action,
+      document_id,
+      document_name,
+      document_owner_id,
+      target_user_id,
+      target_email,
+      details,
+      created_at,
+      prev_hash,
+      entry_hash
+    FROM audit_logs
+    ORDER BY id ASC
+  `);
+
   let expectedPrevHash = GENESIS_HASH;
 
   for (let i = 0; i < rows.length; i += 1) {

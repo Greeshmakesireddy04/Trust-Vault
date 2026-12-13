@@ -1,22 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trust-vault-share-'));
-const uploadsDir = path.join(tempDir, 'uploads');
-process.env.DB_PATH = path.join(tempDir, 'test.db');
-process.env.UPLOAD_DIR = uploadsDir;
+process.env.USE_PGLITE = '1';
 
-const { db, runMigrations } = require('../src/db');
+const { query, runMigrations, closeDb } = require('../src/db');
 const { createApp } = require('../src/app');
 
 let server;
 let baseUrl;
 
 test.before(async () => {
-  runMigrations();
+  await runMigrations();
   const app = createApp();
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -31,8 +25,7 @@ test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
-  db.close();
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  await closeDb();
 });
 
 async function signup(email, password = 'SuperSecretPassword123') {
@@ -52,7 +45,7 @@ test('sharing, immediate revocation (G2), owner/admin gate (G4), delete, audit, 
   const bob = await signup('bob@example.com');
   const charlie = await signup('charlie@example.com');
   const admin = await signup('admin@example.com');
-  db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(admin.user.id);
+  await query("UPDATE users SET role = 'admin' WHERE id = $1", [admin.user.id]);
 
   // Verify static UI assets are served cleanly
   const indexRes = await fetch(`${baseUrl}/`);
@@ -196,13 +189,14 @@ test('sharing, immediate revocation (G2), owner/admin gate (G4), delete, audit, 
   });
   assert.equal(adminDelDoc2.status, 200);
 
-  // Owner deletes doc1 -> removed from DB and disk
+  // Owner deletes doc1 -> removed from documents and document_blobs
   const aliceDelDoc1 = await fetch(`${baseUrl}/api/documents/${doc1.id}`, {
     method: 'DELETE',
     headers: { Cookie: alice.cookie },
   });
   assert.equal(aliceDelDoc1.status, 200);
-  assert.deepEqual(fs.readdirSync(uploadsDir), []);
+  const remainingBlobs = (await query('SELECT document_id FROM document_blobs')).rows;
+  assert.deepEqual(remainingBlobs, []);
   assert.equal(
     (await fetch(`${baseUrl}/api/documents/${doc1.id}`, { headers: { Cookie: alice.cookie } })).status,
     404

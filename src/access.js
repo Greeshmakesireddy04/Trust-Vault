@@ -1,28 +1,4 @@
-const { db } = require('./db');
-
-let findDocWithShareStmt;
-function getStmt() {
-  if (!findDocWithShareStmt) {
-    findDocWithShareStmt = db.prepare(`
-      SELECT
-        d.id,
-        d.owner_id,
-        owner.email AS owner_email,
-        d.original_name,
-        d.storage_key,
-        d.mime_type,
-        d.size_bytes,
-        d.created_at,
-        s.permission AS share_permission
-      FROM documents d
-      JOIN users owner ON owner.id = d.owner_id
-      LEFT JOIN shares s
-        ON s.document_id = d.id AND s.user_id = ?
-      WHERE d.id = ?
-    `);
-  }
-  return findDocWithShareStmt;
-}
+const { query } = require('./db');
 
 function parsePositiveInt(value) {
   if (typeof value === 'number') {
@@ -36,11 +12,11 @@ function parsePositiveInt(value) {
 }
 
 /**
- * Query SQLite live on every request to resolve whether `user` can access `docId`.
+ * Query PostgreSQL live on every request to resolve whether `user` can access `docId`.
  * @param {{ id: number }} user
  * @param {number|string} docId
  */
-function getDocumentAccess(user, docId) {
+async function getDocumentAccess(user, docId) {
   const denied = {
     exists: false,
     allowed: false,
@@ -59,7 +35,28 @@ function getDocumentAccess(user, docId) {
     return denied;
   }
 
-  const row = getStmt().get(user.id, parsedDocId);
+  const { rows } = await query(
+    `
+      SELECT
+        d.id,
+        d.owner_id,
+        owner.email AS owner_email,
+        d.original_name,
+        d.storage_key,
+        d.mime_type,
+        d.size_bytes,
+        d.created_at,
+        s.permission AS share_permission
+      FROM documents d
+      JOIN users owner ON owner.id = d.owner_id
+      LEFT JOIN shares s
+        ON s.document_id = d.id AND s.user_id = $1
+      WHERE d.id = $2
+    `,
+    [user.id, parsedDocId]
+  );
+
+  const row = rows[0];
   if (!row) {
     return denied;
   }
@@ -89,7 +86,7 @@ function getDocumentAccess(user, docId) {
       original_name: row.original_name,
       storage_key: row.storage_key,
       mime_type: row.mime_type,
-      size_bytes: row.size_bytes,
+      size_bytes: Number(row.size_bytes),
       created_at: row.created_at,
     },
   };

@@ -1,21 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trust-vault-deploy-'));
 process.env.NODE_ENV = 'production';
-process.env.DATA_DIR = dataDir;
+process.env.USE_PGLITE = '1';
 
-const { db, uploadsDir, runMigrations } = require('../src/db');
+const { runMigrations, closeDb } = require('../src/db');
 const { createApp } = require('../src/app');
 
 let server;
 let baseUrl;
 
 test.before(async () => {
-  runMigrations();
+  await runMigrations();
   const app = createApp();
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -30,15 +26,10 @@ test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
-  db.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  await closeDb();
 });
 
-test('DATA_DIR stores SQLite & uploads and production proxy sets Secure cookie over HTTPS', async () => {
-  assert.equal(fs.existsSync(path.join(dataDir, 'app.db')), true);
-  assert.equal(uploadsDir, path.join(dataDir, 'uploads'));
-  assert.equal(fs.existsSync(uploadsDir), true);
-
+test('production proxy sets Secure cookie over HTTPS and requires DATABASE_URL without USE_PGLITE', async () => {
   const httpsSignup = await fetch(`${baseUrl}/api/auth/signup`, {
     method: 'POST',
     headers: {
@@ -67,4 +58,19 @@ test('DATA_DIR stores SQLite & uploads and production proxy sets Secure cookie o
   assert.equal(httpSignup.status, 201);
   const httpCookie = httpSignup.headers.get('set-cookie');
   assert.doesNotMatch(httpCookie, /;\s*Secure/i);
+
+  // Guard: production without USE_PGLITE and without DATABASE_URL fails loudly
+  const savedUsePglite = process.env.USE_PGLITE;
+  const savedDbUrl = process.env.DATABASE_URL;
+  delete process.env.USE_PGLITE;
+  delete process.env.DATABASE_URL;
+  try {
+    await assert.rejects(
+      () => require('../src/db').query('SELECT 1'),
+      /DATABASE_URL environment variable is required/
+    );
+  } finally {
+    process.env.USE_PGLITE = savedUsePglite;
+    if (savedDbUrl !== undefined) process.env.DATABASE_URL = savedDbUrl;
+  }
 });
