@@ -82,6 +82,24 @@ function formatBytes(bytes) {
   return `${val.toFixed(1)} ${units[idx]}`;
 }
 
+function formatLocalTime(value) {
+  if (!value || typeof value !== 'string') return '-';
+  // SQLite datetime('now') omits the T/Z suffix; treat it explicitly as UTC.
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)
+    ? `${value.replace(' ', 'T')}Z`
+    : value;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 async function apiJson(url, options = {}) {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -185,7 +203,7 @@ function renderDocuments() {
       doc.original_name,
       doc.mime_type,
       formatBytes(doc.size_bytes),
-      doc.created_at,
+      formatLocalTime(doc.created_at),
     ];
     for (const val of cells) {
       const td = document.createElement('td');
@@ -251,7 +269,7 @@ function renderAuditLogs() {
     const tr = document.createElement('tr');
 
     const timeTd = document.createElement('td');
-    timeTd.textContent = log.created_at;
+    timeTd.textContent = formatLocalTime(log.created_at);
     tr.appendChild(timeTd);
 
     const actionTd = document.createElement('td');
