@@ -157,7 +157,7 @@ select:focus {
   width: 44px;
   height: 44px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #4f7cff, #2cc58b);
+  background: #000000;
   display: grid;
   place-items: center;
   font-weight: 800;
