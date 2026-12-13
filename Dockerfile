@@ -19,7 +19,6 @@ ENV PORT=3000
 ENV DATA_DIR=/data
 
 RUN mkdir -p /data/uploads
-VOLUME ["/data"]
 
 EXPOSE 3000
 
